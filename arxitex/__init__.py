@@ -11,6 +11,9 @@ from .types import (
     ArXivPaper,
     Dependency,
     DependencyScope,
+    SourceSpan,
+    ReferenceOccurrence,
+    EnvironmentSource,
 )
 
 __all__ = [
@@ -18,6 +21,7 @@ __all__ = [
     "Regex", "Tex", "Llm", "Method",
     "Statement", "ParseResult", "ParseFocus", "ValidationLevel", "ArXivPaper",
     "Dependency", "DependencyScope",
+    "SourceSpan", "ReferenceOccurrence", "EnvironmentSource",
     "STATEMENT_KINDS", "DEFAULT_METHOD",
     "paper_catalog", "parse_bibliography",
 ]

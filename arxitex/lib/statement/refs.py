@@ -15,7 +15,7 @@ from typing import Iterator, List, Tuple
 # alternative's inner group covers \ref, \Ref, \cref, \Cref, \vref, \autoref,
 # \eqref, ...; \hyperref uses square brackets.
 REF_RE = re.compile(
-    r'\\(?:[a-zA-Z]*[Rr]ef|autoref|cref|Cref|eqref)\s*\{([^}]*)\}'
+    r'\\(?!href\b)(?:[a-zA-Z]*[Rr]ef|autoref|cref|Cref|eqref)\*?\s*\{([^}]*)\}'
     r'|\\hyperref\s*\[([^\]]*)\]'
 )
 
@@ -33,14 +33,44 @@ CITE_RE = re.compile(
 )
 
 
+def _hyperref_end(text: str, pos: int, limit: int) -> int | None:
+    """Include the link text in a hyperref marker, even with nested groups."""
+    while pos < limit and text[pos].isspace():
+        pos += 1
+    if pos == limit or text[pos] != "{":
+        return None
+    depth = 1
+    pos += 1
+    while pos < limit:
+        char = text[pos]
+        pos += 1
+        if char == "\\":
+            pos += 1
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return pos
+    return None
+
+
+def iter_references(text: str, start: int = 0, end: int | None = None):
+    """Yield (start, end, labels) once per command, in document order."""
+    limit = len(text) if end is None else end
+    for match in REF_RE.finditer(text, start, limit):
+        group = match.group(1) or match.group(2) or ""
+        labels = [part.strip() for part in group.split(",") if part.strip()]
+        stop = match.end()
+        if match.group(2) is not None:
+            stop = _hyperref_end(text, stop, limit)
+        if labels and stop is not None:
+            yield match.start(), stop, labels
+
+
 def referenced_labels(text: str) -> set:
     """Labels *text* points at via ``\\ref``/``\\Cref``/``\\hyperref``/..."""
-    out = set()
-    for m in REF_RE.finditer(text or ""):
-        for group in m.groups():
-            if group:
-                out.update(part.strip() for part in group.split(",") if part.strip())
-    return out
+    return {label for _, _, labels in iter_references(text or "") for label in labels}
 
 
 def iter_citations(text: str) -> Iterator[Tuple[str, List[str], str, int]]:

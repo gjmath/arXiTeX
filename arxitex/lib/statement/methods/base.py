@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import List, Optional, Set
 
 from arxitex.types import Statement
+from ..source import SourceMap
 
 
 class UnsupportedOption(ValueError):
@@ -50,6 +51,7 @@ class ParseContext:
     context: int = 0
     flat_tex: Optional[str] = None
     timeout: Optional[int] = None
+    source_map: SourceMap | None = None
 
 
 class Method(ABC):

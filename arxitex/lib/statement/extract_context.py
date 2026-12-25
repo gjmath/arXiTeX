@@ -9,14 +9,18 @@ Both parsers use this identically so context capture is method-agnostic.
 
 import re
 from typing import List, Tuple, Optional
+from .source import SourceMap
 
 _COMMENT_RE = re.compile(r"(?<!\\)%[^\n]*")
 _COMMENT_ENV_RE = re.compile(r"\\begin\s*\{comment\}.*?\\end\s*\{comment\}", re.DOTALL)
 
 
-def strip_comments(tex: str) -> str:
-    tex = _COMMENT_ENV_RE.sub("", tex)
-    return _COMMENT_RE.sub("", tex)
+def strip_comments(tex: str, source_map: SourceMap | None = None) -> str:
+    for pattern in (_COMMENT_ENV_RE, _COMMENT_RE):
+        if source_map is not None:
+            source_map.record_deletions(pattern, tex)
+        tex = pattern.sub("", tex)
+    return tex
 
 # Private alias for internal use and backward-compat imports
 _strip_comments = strip_comments

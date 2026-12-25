@@ -33,6 +33,7 @@ class Regex(Method):
             ctx.context,
             flat,
             statement_kinds=ctx.kinds,
+            source_map=ctx.source_map,
         )
 
 

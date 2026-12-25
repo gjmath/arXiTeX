@@ -44,6 +44,7 @@ Does NOT handle (rare in practice, fine to ignore for a fallback parser):
 
 import re
 from pathlib import Path
+from ...source import SourceMap
 
 
 # ---------------------------------------------------------------------------
@@ -115,28 +116,41 @@ def _expand(
     encoding: str,
     ignore_errors: bool,
     seen: set[Path],
+    source_map: SourceMap | None,
 ) -> str:
     """Recursively expand *file_path*, tracking visited files in *seen*."""
 
+    out = []
+
+    def emit(text: str, offset: int | None = None):
+        out.append(text)
+        if source_map is not None:
+            source_map.append(text, file if offset is not None else None, offset or 0)
+
     resolved = file_path.resolve()
+    file = resolved.relative_to(folder).as_posix() if resolved.is_relative_to(folder) else None
     if resolved in seen:
         # Cycle or duplicate \include — skip silently (matches LaTeX behaviour)
-        return f"% [tex_flatten] skipped duplicate include: {file_path.name}\n"
+        emit(f"% [tex_flatten] skipped duplicate include: {file_path.name}\n")
+        return "".join(out)
     seen.add(resolved)
 
     try:
-        text = resolved.read_text(encoding=encoding)
+        with resolved.open(encoding=encoding, newline="") as stream:
+            text = stream.read()
     except UnicodeDecodeError:
-        text = resolved.read_text(encoding="latin-1")
+        with resolved.open(encoding="latin-1", newline="") as stream:
+            text = stream.read()
 
-    lines = text.splitlines(keepends=True)
-    out   = []
-
-    for line in lines:
+    offset = 0
+    for raw_line in text.splitlines(keepends=True):
+        line_start = offset
+        offset += len(raw_line)
+        line = raw_line.replace("\r\n", "\n").replace("\r", "\n")
         stripped = _strip_comment(line)
-        m = _DIRECTIVE_RE.search(stripped)
+        directives = list(_DIRECTIVE_RE.finditer(stripped))
 
-        if m is None:
+        if not directives:
             # Check for \usepackage with a local .sty file
             pkg_match = _USEPACKAGE_RE.search(stripped)
             inlined = False
@@ -145,37 +159,35 @@ def _expand(
                     pkg_name = pkg_name.strip()
                     for candidate in [resolved.parent / f"{pkg_name}.sty", folder / f"{pkg_name}.sty"]:
                         if candidate.is_file() and candidate.resolve() not in seen:
-                            out.append(_expand(candidate, folder, encoding, ignore_errors, seen))
+                            out.append(_expand(candidate, folder, encoding, ignore_errors, seen, source_map))
                             inlined = True
                             break
             if not inlined:
-                out.append(line)
+                emit(line, line_start)
             continue
 
-        # Extract command and filename from whichever alternative matched
-        if m.group(1):                      # brace form: \input{f} or \include{f}
-            cmd, fname = m.group(1), m.group(2).strip()
-        else:                               # space form: \input f
-            cmd, fname = m.group(3), m.group(4).strip()
+        cursor = 0
+        for match in directives:
+            cmd = match.group(1) or match.group(3)
+            fname = (match.group(2) or match.group(4)).strip()
+            try:
+                child_path = _resolve_path(fname, resolved.parent, folder)
+            except FileNotFoundError:
+                if ignore_errors:
+                    continue
+                raise
 
-        try:
-            child_path = _resolve_path(fname, resolved.parent, folder)
-        except FileNotFoundError:
-            if ignore_errors:
-                out.append(line)            # leave directive in place
-                continue
-            raise
-
-        # \include adds a \clearpage before and after (LaTeX semantics)
-        if cmd == "include":
-            out.append("\n\\clearpage\n")
-
-        out.append(
-            _expand(child_path, folder, encoding, ignore_errors, seen)
-        )
-
-        if cmd == "include":
-            out.append("\n\\clearpage\n")
+            # Preserve text beside inline inputs, including environment boundaries.
+            standalone = not (stripped[:match.start()] + stripped[match.end():]).strip()
+            if not standalone:
+                emit(line[cursor:match.start()], line_start + cursor)
+            if cmd == "include":
+                emit("\n\\clearpage\n")
+            out.append(_expand(child_path, folder, encoding, ignore_errors, seen, source_map))
+            if cmd == "include":
+                emit("\n\\clearpage\n")
+            cursor = len(line) if standalone else match.end()
+        emit(line[cursor:], line_start + cursor)
 
     return "".join(out)
 
@@ -190,6 +202,7 @@ def flatten_tex(
     *,
     encoding: str = "utf-8",
     ignore_errors: bool = False,
+    source_map: SourceMap | None = None,
 ) -> str:
     """
     Recursively expand \\input and \\include directives and return the full
@@ -205,4 +218,4 @@ def flatten_tex(
     """
     folder    = Path(folder).resolve()
     main_file = Path(main_file).resolve()
-    return _expand(main_file, folder, encoding, ignore_errors, seen=set())
+    return _expand(main_file, folder, encoding, ignore_errors, seen=set(), source_map=source_map)

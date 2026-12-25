@@ -25,6 +25,10 @@ import hashlib
 import re
 from typing import Optional
 from pydantic import BaseModel, field_validator
+from arxitex.types import EnvironmentSource, ReferenceOccurrence
+from ...extract_context import strip_comments as _strip_comments
+from ...refs import iter_references
+from ...source import SourceMap
 
 
 ###############################################################################
@@ -44,6 +48,7 @@ class Environment(BaseModel):
     end_pos:    int  # char offset just after \end{env} in the comment-stripped source
     body_start: int = 0  # char offset where the body (after \begin[note]) starts
     body_end:   int = 0  # char offset where the body ends (at \end)
+    source: EnvironmentSource | None = None
 
     @field_validator("env", "raw_env", "number", "note", "body", mode="before")
     @classmethod
@@ -66,16 +71,6 @@ _SECTION_LEVELS: list[str] = [
 ###############################################################################
 # Pre-pass helpers
 ###############################################################################
-
-# ── strip comments ────────────────────────────────────────────────────────────
-
-_COMMENT_RE = re.compile(r"(?<!\\)%[^\n]*")
-_COMMENT_ENV_RE = re.compile(r"\\begin\s*\{comment\}.*?\\end\s*\{comment\}", re.DOTALL)
-
-def _strip_comments(tex: str) -> str:
-    tex = _COMMENT_ENV_RE.sub("", tex)
-    return _COMMENT_RE.sub("", tex)
-
 
 # ── macro expansion ───────────────────────────────────────────────────────────
 
@@ -593,7 +588,7 @@ _NOTE_RE  = re.compile(r"^\s*(?:\[([^\]]*)\]|\((of\b[^)]*)\))", re.IGNORECASE)
 _LABEL_RE = re.compile(r"\\label\s*\{([^}]+)\}")
 
 
-def log_envs(tex: str) -> list[Environment]:
+def log_envs(tex: str, source_map: SourceMap | None = None) -> list[Environment]:
     """
     Logs all theorem-like environments from a flattened TeX source.
     Numbers each env according to \\newtheorem / \\declaretheorem definitions.
@@ -611,7 +606,7 @@ def log_envs(tex: str) -> list[Environment]:
     """
 
     # ── 1. strip comments, build line-start index ─────────────────────────────
-    clean  = _strip_comments(tex)
+    clean  = _strip_comments(tex, source_map)
     line_starts: list[int] = [0]
     for i, ch in enumerate(clean):
         if ch == "\n":
@@ -818,7 +813,7 @@ def log_envs(tex: str) -> list[Environment]:
 
     _add_text_proofs(results, clean, macros)
     results.sort(key=lambda e: e.end_pos)   # keep document order after the merge
-    _resolve_nesting(results, clean, macros, thm_defs)
+    _resolve_nesting(results, clean, macros, thm_defs, source_map)
     return results
 
 
@@ -894,11 +889,38 @@ def _add_text_proofs(
 # Nesting resolution
 ###############################################################################
 
+def _environment_source(env: Environment, children: list[Environment],
+                        clean: str, source_map: SourceMap) -> EnvironmentSource:
+    """Scan only literal commands owned by this environment, before splicing."""
+    references = []
+
+    def collect(start: int, end: int, origin: str):
+        for begin, stop, labels in iter_references(clean, start, end):
+            span = source_map.span(begin, stop)
+            if span is not None:
+                references.append(ReferenceOccurrence(
+                    file=span.file, start=span.start, end=span.end,
+                    labels=labels, origin=origin,
+                ))
+
+    if env.note:
+        collect(env.begin_pos, env.body_start, "note")
+    cursor = env.body_start
+    for child in sorted(children, key=lambda c: c.begin_pos):
+        collect(cursor, child.begin_pos, "body")
+        cursor = child.end_pos
+    collect(cursor, env.body_end, "body")
+    return EnvironmentSource(
+        span=source_map.span(env.begin_pos, env.end_pos), references=references,
+    )
+
+
 def _resolve_nesting(
     results: list[Environment],
     clean: str,
     macros: dict[str, tuple[int, str]],
     thm_defs: dict[str, dict],
+    source_map: SourceMap | None = None,
 ) -> None:
     """
     Build each env's body and labels, resolving nested statements.
@@ -947,6 +969,8 @@ def _resolve_nesting(
         nested = [c for c in results if is_extracted(c) and strictly_inside(c, env)]
         direct = [c for c in nested
                   if not any(strictly_inside(c, o) for o in nested)]
+        if source_map is not None:
+            env.source = _environment_source(env, direct, clean, source_map)
         for child in sorted(direct, key=lambda c: c.begin_pos, reverse=True):
             s = child.begin_pos - env.body_start
             e = child.end_pos - env.body_start

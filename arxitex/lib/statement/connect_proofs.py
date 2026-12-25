@@ -79,5 +79,6 @@ def connect_proofs(statements: List[Statement]):
         for statement_idx in targets:
             if statements[statement_idx].proof is None:
                 statements[statement_idx].proof = proof.body
+                statements[statement_idx].proof_source = proof.source
 
     return [statement for statement in statements if statement.kind != "proof"]

@@ -1,5 +1,5 @@
-from pydantic import BaseModel, Field
-from typing import Optional, List, Dict
+from pydantic import BaseModel, Field, model_serializer
+from typing import Optional, List, Dict, Literal
 from enum import Enum
 from dataclasses import dataclass
 from datetime import datetime
@@ -17,6 +17,28 @@ class ArXivPaper(BaseModel):
     abstract: str
     citation_count: Optional[int]
     reference_ids: List[str]
+
+
+class SourceSpan(BaseModel):
+    """Half-open character range in a decoded source file, preserving line endings."""
+
+    file: str
+    start: int
+    end: int
+
+
+class ReferenceOccurrence(SourceSpan):
+    """One literal reference command, including all of its labels in order."""
+
+    labels: list[str]
+    origin: Literal["note", "body"]
+
+
+class EnvironmentSource(BaseModel):
+    """Original environment boundaries and the references it directly contains."""
+
+    span: Optional[SourceSpan]
+    references: list[ReferenceOccurrence]
 
 
 class Statement(BaseModel):
@@ -55,11 +77,23 @@ class Statement(BaseModel):
     proof: Optional[str] = None
     pre_context: Optional[str] = None
     post_context: Optional[str] = None
+    source: Optional[EnvironmentSource] = None
+    proof_source: Optional[EnvironmentSource] = None
     # Character span in the flattened source, when the method knows it. Used to
     # tell whether one statement sits inside another (a proof that states an
     # auxiliary lemma along the way). Runtime-only: kept out of the output.
     begin_pos: Optional[int] = Field(default=None, exclude=True, repr=False)
     end_pos: Optional[int] = Field(default=None, exclude=True, repr=False)
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        # Preserve the existing JSON shape for callers that don't request spans.
+        data = handler(self)
+        if self.source is None:
+            data.pop("source", None)
+        if self.proof_source is None:
+            data.pop("proof_source", None)
+        return data
 
 
 class DependencyScope(str, Enum):

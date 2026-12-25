@@ -46,12 +46,13 @@ def main() -> None:
     ap.add_argument("--focus", default="all", help="all | statements | preamble | bibliography")
     ap.add_argument("--validation", default="paper", help="paper | statement | none")
     ap.add_argument("--context", type=int, default=0, help="Chars of surrounding text (regex method only).")
+    ap.add_argument("--source-spans", action="store_true", help="Include original file spans and reference occurrences (regex only).")
     ap.add_argument("--timeout", type=int, default=None, help="Max seconds for the parse.")
     ap.add_argument("--full-error", action="store_true", help="Show the full traceback on error.")
     args = ap.parse_args()
 
     if args.method is None:
-        args.method = ["tex", "regex"]
+        args.method = ["regex"] if args.source_spans else ["tex", "regex"]
 
     try:
         parser = Parser(
@@ -60,6 +61,7 @@ def main() -> None:
             focus=args.focus,
             validation=args.validation,
             context=args.context,
+            source_spans=args.source_spans,
             timeout=args.timeout,
         )
         result = parser.parse(args.source)

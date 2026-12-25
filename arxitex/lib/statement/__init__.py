@@ -30,6 +30,7 @@ from .errors import ParseError, format_error
 from .guess_main_file import guess_main_file
 from .connect_proofs import connect_proofs
 from .dependencies import resolve_dependencies
+from .source import SourceMap
 
 STATEMENT_KINDS = {
     "theorem", "lemma", "proposition", "corollary",
@@ -104,6 +105,9 @@ class Parser:
         default. Enabling it forces bibliography parsing (needed to resolve
         citations). Edge quality is highest with the ``regex`` method, which
         retains source spans and ``\\ref``/``\\cite`` commands.
+    source_spans : bool, optional
+        Attach original file ranges and ordered reference occurrences to
+        statements and their proofs. Requires the regex method.
     """
 
     def __init__(
@@ -115,6 +119,7 @@ class Parser:
         context: int = 0,
         timeout: Optional[int] = None,
         dependencies: bool = False,
+        source_spans: bool = False,
     ):
         self.methods: List[Method] = resolve_methods(method)
         self.kinds: Set[str] = set(kinds)
@@ -123,6 +128,10 @@ class Parser:
         self.context = context
         self.timeout = timeout
         self.dependencies = dependencies
+        self.source_spans = source_spans
+
+        if source_spans and any(m.name != "regex" for m in self.methods):
+            raise ValueError("source_spans=True requires method='regex'.")
 
         if context > 0:
             unsupported = [m.name for m in self.methods if not m.supports_context]
@@ -237,10 +246,14 @@ class Parser:
     # ---- core parse ------------------------------------------------------
 
     def _parse_resolved(self, kind: str, value: str) -> ParseResult:
+        # A standalone temporary copy would lose the file's included sources.
+        if self.source_spans and kind == "path" and Path(value).is_file():
+            main = Path(value).resolve()
+            return self._parse_dir(main.parent, main)
         with self._materialize(kind, value) as paper_dir:
             return self._parse_dir(paper_dir)
 
-    def _parse_dir(self, paper_dir: Path) -> ParseResult:
+    def _parse_dir(self, paper_dir: Path, main_file: Path | None = None) -> ParseResult:
         do_statements = self.focus in (ParseFocus.ALL, ParseFocus.STATEMENTS)
         do_preamble = self.focus in (ParseFocus.ALL, ParseFocus.PREAMBLE)
         do_dependencies = self.dependencies and do_statements
@@ -258,27 +271,28 @@ class Parser:
         method_used = None
         dependencies = None
 
-        main_file = None
-        if do_preamble or do_statements:
+        if main_file is None and (do_preamble or do_statements):
             try:
                 main_file = guess_main_file(paper_dir)
             except Exception as e:
                 raise RuntimeError(format_error(ParseError.PARSING, str(e)))
 
-        # Flatten once if the preamble or context path needs it.
+        source_map = SourceMap() if do_statements and self.source_spans else None
         flat_tex = None
-        if do_preamble or (do_statements and self.context > 0):
+        if do_preamble or (do_statements and self.context > 0) or source_map is not None:
             try:
                 from .methods.regex.flatten import flatten_tex
-                flat_tex = flatten_tex(paper_dir, main_file, ignore_errors=True)
+                flat_tex = flatten_tex(paper_dir, main_file, ignore_errors=True, source_map=source_map)
             except Exception:
+                if source_map is not None:
+                    raise
                 flat_tex = None
 
         if do_preamble and flat_tex is not None:
             preamble = _extract_preamble(flat_tex)
 
         if do_statements:
-            statements, method_used = self._run_methods(paper_dir, main_file, flat_tex)
+            statements, method_used = self._run_methods(paper_dir, main_file, flat_tex, source_map)
 
         if do_bibliography:
             bibliography, bibliography_bibtex = parse_bibliography_from_dir(paper_dir)
@@ -307,6 +321,7 @@ class Parser:
         paper_dir: Path,
         main_file: Path,
         flat_tex: Optional[str],
+        source_map: SourceMap | None = None,
     ) -> Tuple[List[Statement], str]:
         ctx = ParseContext(
             paper_dir=paper_dir,
@@ -314,6 +329,7 @@ class Parser:
             kinds=self.kinds,
             context=self.context,
             flat_tex=flat_tex,
+            source_map=source_map,
             timeout=self.timeout,
         )
 

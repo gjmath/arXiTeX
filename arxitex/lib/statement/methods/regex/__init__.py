@@ -5,6 +5,7 @@ from .log_envs import log_envs
 from .flatten import flatten_tex
 from arxitex.types import Statement
 from arxitex.lib.statement.extract_context import strip_comments
+from ...source import SourceMap
 
 _PROOF_BEGIN_RE = re.compile(r'\A\s*\\begin\s*\{proof\*?\}', re.IGNORECASE)
 _PROOF_END_RE   = re.compile(r'\\end\s*\{proof\*?\}',        re.IGNORECASE)
@@ -79,32 +80,18 @@ def parse(
     context: int = 0,
     flat_tex: Optional[str] = None,
     statement_kinds: Optional[Collection[str]] = None,
+    source_map: SourceMap | None = None,
 ) -> List[Statement]:
     if flat_tex is None:
-        flat_tex = flatten_tex(paper_dir, main_file, ignore_errors=True)
+        flat_tex = flatten_tex(paper_dir, main_file, ignore_errors=True, source_map=source_map)
 
-    envs = log_envs(flat_tex)
+    envs = log_envs(flat_tex, source_map)
 
     if context > 0:
         clean = strip_comments(flat_tex)
         stmt_begin_pat, stmt_end_pat = (
             _stmt_boundary_patterns(statement_kinds) if statement_kinds else (None, None)
         )
-        return [
-            Statement(
-                kind=env.env,
-                number=env.number,
-                note=env.note,
-                labels=env.labels,
-                body=env.body,
-                proof=None,
-                begin_pos=env.begin_pos,
-                end_pos=env.end_pos,
-                pre_context=_pre_context(clean, env.begin_pos, context, stmt_end_pat),
-                post_context=_post_context(clean, env.end_pos, context, stmt_begin_pat),
-            )
-            for env in envs
-        ]
 
     return [
         Statement(
@@ -116,6 +103,9 @@ def parse(
             proof=None,
             begin_pos=env.begin_pos,
             end_pos=env.end_pos,
+            source=env.source,
+            pre_context=_pre_context(clean, env.begin_pos, context, stmt_end_pat) if context > 0 else None,
+            post_context=_post_context(clean, env.end_pos, context, stmt_begin_pat) if context > 0 else None,
         )
         for env in envs
     ]

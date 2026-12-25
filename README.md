@@ -160,6 +160,7 @@ parser = arx.Parser(method=["tex", "regex"]) # this is the default
 | `validation` | `ValidationLevel \| str` | `"paper"` | `"paper"` (validate whole parse), `"statement"` (drop invalid ones), or `"none"`. |
 | `context` | `int` | `0` | Characters of surrounding text before/after each statement. **`regex` only.** |
 | `dependencies` | `bool` | `False` | Extract dependency edges between statements and to cited papers. See [Extract dependencies](#extract-dependencies). |
+| `source_spans` | `bool` | `False` | Record original file locations and individual reference commands with `method="regex"`. |
 | `timeout` | `int` | `None` | Max seconds per `.parse()` call. |
 
 **`.parse(...)`** takes the source positionally (auto-detected) or as exactly one
@@ -212,6 +213,45 @@ arxitex 2109.06451 -m llm --base-url https://api.openai.com/v1 --model gpt-4o
 ```
 
 ------------------------------------------------------------------------
+
+### Locate references in the original LaTeX
+
+Use the regex parser with `source_spans=True` to locate each occurrence, including
+repeated references to the same label. The CLI equivalent is
+`arxitex path/to/paper --source-spans`.
+
+```python
+from pathlib import Path
+from arxitex import Parser
+
+root = Path("path/to/paper")
+result = Parser(method="regex", source_spans=True).parse(root)
+for statement in result.statements:
+    if statement.proof_source is None:
+        continue
+    for ref in statement.proof_source.references:
+        if ref.origin == "body":
+            with (root / ref.file).open(encoding="utf-8", newline="") as stream:
+                print(ref.labels, stream.read()[ref.start:ref.end])
+```
+
+`statement.source` and `statement.proof_source` each contain the full environment
+`span` and its own ordered `references`. A reference has a file, start, end,
+labels in command order, and an origin of `note` or `body`. A proof heading such
+as “Proof of Theorem 2” can therefore be distinguished from uses inside the proof.
+The dependency graph remains available independently via `dependencies=True`.
+
+Paths are relative to the paper directory or the supplied main file's parent.
+Offsets count Python characters from zero with an exclusive end. Preserve CRLF
+when reading the file. The parser tries UTF-8 first and falls back to Latin-1.
+An environment whose endpoints lie in different files has a null span.
+Individual commands are reported when both endpoints map to the same file
+under the paper root.
+
+The scanner records literal reference commands before macro expansion. It keeps
+unresolved labels and excludes synthetic references inserted for nested statements.
+A suffix such as `(ii)` follows the command's end. These offsets can be used to
+wrap commands in a build copy of the source, working from right to left per file.
 
 ### Extract dependencies
 
